@@ -29,14 +29,20 @@ allowed to call.
 
 ## Usage
 
+The package is scoped, so the one-shot invocation names the scope:
+
 ```bash
-npx x402-check https://minia2a.uk/x402/x402-format-bytes
-npx x402-check https://example.com/paid/api --json
-npx x402-check "$URL" --max-price 0.05 --header "authorization: Bearer $TOKEN"
+npx @minia2a/x402-check https://minia2a.uk/x402/x402-format-bytes
+npx @minia2a/x402-check https://example.com/paid/api --json
+npx @minia2a/x402-check "$URL" --max-price 0.05 --header "authorization: Bearer $TOKEN"
 ```
 
+After `npm i -g @minia2a/x402-check` (or a local install) the command is simply
+`x402-check`. The bare name is not a package on npm: `npx x402-check` fails with
+`E404`.
+
 ```
-x402-check 0.1.0  https://minia2a.uk/x402/x402-format-bytes
+x402-check 0.1.2  https://minia2a.uk/x402/x402-format-bytes
 status 402  verdict PASS  (0 fail, 0 warn, 2 info)
   INFO static-offer           two requests 1.2s apart return an identical offer ...
   INFO unpaired-examples      output.example is advertised without answerBasis ...
