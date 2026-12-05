@@ -60,12 +60,21 @@ async function fetchOne(url, headers, timeoutMs) {
   } finally { clearTimeout(t); }
 }
 
+// USD conversion is honest only for a 6-decimal stablecoin we can name. An
+// arbitrary eip155 token may have 18 decimals, so converting it by network alone
+// would inflate the price by 1e12 — report unmeasured instead.
+const SIX_DEC_USD = {
+  'eip155:8453|0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': true,  // USDC on Base
+  'eip155:84532|0x036cbd53842c5426634e7929541ec2318f3dcf7e': true, // USDC on Base Sepolia
+  'eip155:1|0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': true,     // USDC on Ethereum
+  'eip155:137|0x3c499c542cef5e3811e1192ce70d8cc03d5c3359': true,    // USDC on Polygon
+  'eip155:42161|0xaf88d065e77c8cc2239327c5edb3a432268e5831': true,  // USDC on Arbitrum
+};
 function offerAmountToUsd(amount, network, asset) {
-  // USDC has 6 decimals on Base/EVM chains; we only convert when we recognize
-  // the shape. Unknown decimals -> null (the check says "unmeasured", not 0).
   if (!/^\d+$/.test(String(amount))) return null;
-  if (network && network.startsWith('eip155:')) return Number(amount) / 1e6;
-  return null;
+  const key = `${String(network || '').toLowerCase()}|${String(asset || '').toLowerCase()}`;
+  if (!SIX_DEC_USD[key]) return null;
+  return Number(amount) / 1e6;
 }
 
 function checkChallenge(doc, headerInfo, bodyDoc) {
@@ -152,7 +161,10 @@ function checkClientCap(doc, maxPrice) {
   const findings = [];
   const offers = (doc && doc.accepts) || [];
   const prices = offers.map(o => offerAmountToUsd(o.amount, o.network, o.asset)).filter(v => v !== null);
-  if (!prices.length) return findings;
+  if (!prices.length) {
+    if (offers.length) findings.push({ level: 'INFO', code: 'price-unmeasured', msg: 'no offer names a 6-decimal USD stablecoin I can convert; the price was not measured (not "0")' });
+    return findings;
+  }
   const cheapest = Math.min(...prices);
   if (cheapest > maxPrice) {
     findings.push({ level: 'FAIL', code: 'over-max-price', msg: `cheapest offer is $${cheapest} > --max-price $${maxPrice}` });

@@ -1,13 +1,32 @@
 {
   "name": "@minia2a/x402-check",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Inspect a live x402 endpoint before you pay it: challenge shape, door parity, EIP-712 domain, discovery examples, and the $1 client-cap trap.",
-  "bin": { "x402-check": "cli.js" },
-  "files": ["cli.js", "README.md", "LICENSE"],
-  "engines": { "node": ">=18" },
-  "keywords": ["x402", "http-402", "usdc", "payments", "agents", "cli", "audit"],
+  "bin": {
+    "x402-check": "cli.js"
+  },
+  "files": [
+    "cli.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "x402",
+    "http-402",
+    "usdc",
+    "payments",
+    "agents",
+    "cli",
+    "audit"
+  ],
   "license": "MIT",
   "author": "minia2a <hello@minia2a.uk> (https://minia2a.uk)",
   "homepage": "https://minia2a.uk",
-  "repository": { "type": "git", "url": "https://github.com/minia2auk/x402-check.git" }
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/minia2auk/x402-check.git"
+  }
 }
