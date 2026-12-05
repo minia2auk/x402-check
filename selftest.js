@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+/**
+ * selftest — every verdict is driven through the shipped cli.js against a local
+ * fixture server. No network. Run: node selftest.js
+ */
+'use strict';
+const http = require('http');
+const { execFile } = require('child_process');
+const path = require('path');
+
+const HDR = 'PAYMENT-REQUIRED';
+const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64');
+const goodOffer = { scheme: 'exact', network: 'eip155:8453', asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', amount: '100000', payTo: '0xAb62452b4b019bC4402BFfCca6C706d16d72A7Bf', maxTimeoutSeconds: 60, extra: { name: 'USD Coin', version: '2' } };
+const goodDoc = (over) => Object.assign({
+  x402Version: 2,
+  accepts: [goodOffer],
+  resource: { url: 'https://example.test/good', mimeType: 'application/json' },
+  extensions: { bazaar: { discoverable: true, info: {
+    input: { type: 'http', method: 'GET', queryParams: { q: 'x' }, schema: { required: ['q'] } },
+    output: { type: 'json', example: { ok: true }, answerBasis: 'measured on input.example' },
+  } } },
+}, over || {});
+
+function send(res, status, doc, opts) {
+  opts = opts || {};
+  const body = opts.body !== undefined ? opts.body : JSON.stringify(doc);
+  const headers = { 'content-type': 'application/json' };
+  if (opts.headerDoc) headers[HDR] = b64(opts.headerDoc);
+  res.writeHead(status, headers);
+  res.end(body);
+}
+
+const routes = {
+  '/good': (res) => send(res, 402, goodDoc(), { headerDoc: goodDoc() }),
+  '/paid': (res) => send(res, 200, { ok: true }),
+  '/nostatus402': (res) => send(res, 503, { error: 'down' }),
+  '/badamount': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, amount: '0.1' }] }); send(res, 402, d, { headerDoc: d }); },
+  '/nodomain': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, extra: {} }] }); send(res, 402, d, { headerDoc: d }); },
+  '/disagree': (res) => { const h = goodDoc(); const b = goodDoc({ accepts: [{ ...goodOffer, amount: '200000' }] }); send(res, 402, b, { headerDoc: h }); },
+  '/overcap': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, amount: '2000000' }] }); send(res, 402, d, { headerDoc: d }); },
+  '/overcap-disclosed': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, amount: '2000000' }], note: 'spend cap: the client default is $1; raise maxValue to pay this price' }); send(res, 402, d, { headerDoc: d }); },
+  '/stringresource': (res) => { const d = goodDoc({ resource: 'https://example.test/x' }); send(res, 402, d, { headerDoc: d }); },
+  '/noheader': (res) => { const d = goodDoc(); send(res, 402, d, {}); },
+  '/badschema': (res) => { const d = goodDoc({ extensions: { bazaar: { discoverable: true, info: {
+    input: { type: 'http', method: 'GET', queryParams: {}, schema: { required: ['q'] } },
+    output: { type: 'json', example: { ok: true } },
+  } } } }); send(res, 402, d, { headerDoc: d }); },
+};
+
+const CASES = [
+  ['/good', 0, null, []],
+  ['/paid', 1, 'not-paid', []],
+  ['/nostatus402', 1, 'status', []],
+  ['/badamount', 1, 'amount', []],
+  ['/nodomain', 1, 'eip712-domain', []],
+  ['/disagree', 1, 'door-disagreement', []],
+  ['/overcap', 0, 'client-cap-undisclosed', ['--max-price', '5']],
+  ['/overcap-disclosed', 0, null, ['--max-price', '5']],
+  ['/overcap-disclosed', 1, 'over-max-price', []],
+  ['/stringresource', 1, 'resource-shape', []],
+  ['/noheader', 0, 'indexer-blind', []],
+  ['/badschema', 1, 'example-violates-schema', []],
+];
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const fn = routes[u.pathname];
+  if (!fn) { res.writeHead(404); res.end('no'); return; }
+  fn(res);
+});
+
+function one(url, extra) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [path.join(__dirname, 'cli.js'), url, '--json', '--no-static', '--timeout', '5', ...extra], (err, stdout) => {
+      let doc = null;
+      try { doc = JSON.parse(stdout); } catch {}
+      resolve({ code: err ? err.code : 0, doc });
+    });
+  });
+}
+
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let pass = 0, fail = 0;
+  for (const [p, wantRc, wantCode, extra] of CASES) {
+    const { code, doc } = await one(base + p, extra || []);
+    const codes = (doc && doc.findings || []).map(f => f.code);
+    const rcOk = code === wantRc;
+    const codeOk = wantCode === null ? true : codes.includes(wantCode);
+    if (rcOk && codeOk) { pass++; console.log(`  ok   ${p.padEnd(20)} rc=${code} ${codes.length ? codes.join(',') : ''}`); }
+    else { fail++; console.log(`  FAIL ${p.padEnd(20)} rc=${code} want ${wantRc}; codes=${codes.join(',')} want ${wantCode}`); }
+  }
+  server.close();
+  console.log(`SELFTEST: ${fail ? 'FAIL' : 'PASS'} — ${pass}/${pass + fail}`);
+  process.exit(fail ? 1 : 0);
+})();

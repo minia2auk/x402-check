@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+/**
+ * x402-check — inspect a live x402 endpoint before you pay it.
+ *
+ * Why: a 402 can be structurally valid and still mislead a buyer — the body can
+ * disagree with PAYMENT-REQUIRED, an offer can be an EIP-712 domain that cannot
+ * sign, the advertised example can be from a different call than the output
+ * example, and an over-$1 price can silently trip the reference client's default
+ * spend cap. This tool measures the response, it does not guess.
+ *
+ * It sends ONE unpaid request (two with --static-check). Nothing is signed and
+ * nothing is paid. Only run it against endpoints you are allowed to call.
+ *
+ * usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00]
+ *                    [--header "k: v"]... [--no-static]
+ *
+ * exit: 0 no failures (warnings may exist) · 1 at least one FAIL · 2 usage/network
+ */
+'use strict';
+
+const VERSION = require('./package.json').version;
+
+const V2_NETWORK_RE = /^[a-z0-9-]+:[A-Za-z0-9-]+$/;
+const HEX40_RE = /^0x[0-9a-fA-F]{40}$/;
+
+function parseArgs(argv) {
+  const out = { url: null, json: false, timeout: 20, maxPrice: 1, headers: [], staticCheck: true };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json') out.json = true;
+    else if (a === '--timeout') out.timeout = Number(argv[++i]);
+    else if (a === '--max-price') out.maxPrice = Number(argv[++i]);
+    else if (a === '--header') out.headers.push(argv[++i]);
+    else if (a === '--no-static') out.staticCheck = false;
+    else if (a === '-h' || a === '--help') out.help = true;
+    else if (a === '-v' || a === '--version') out.version = true;
+    else if (!a.startsWith('-')) out.url = a;
+    else throw new Error(`unknown flag ${a}`);
+  }
+  return out;
+}
+
+function decodePaymentRequired(res) {
+  const h = res.headers.get('payment-required') || res.headers.get('x-payment-required');
+  let fromHeader = null, headerError = null;
+  if (h) {
+    try { fromHeader = JSON.parse(Buffer.from(h.trim(), 'base64').toString('utf8')); }
+    catch (e) { headerError = e.message; }
+  }
+  return { raw: h, fromHeader, headerError };
+}
+
+async function fetchOne(url, headers, timeoutMs) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, redirect: 'manual', headers });
+    const text = await res.text();
+    return { res, text };
+  } finally { clearTimeout(t); }
+}
+
+function offerAmountToUsd(amount, network, asset) {
+  // USDC has 6 decimals on Base/EVM chains; we only convert when we recognize
+  // the shape. Unknown decimals -> null (the check says "unmeasured", not 0).
+  if (!/^\d+$/.test(String(amount))) return null;
+  if (network && network.startsWith('eip155:')) return Number(amount) / 1e6;
+  return null;
+}
+
+function checkChallenge(doc, headerInfo, bodyDoc) {
+  const findings = [];
+  const add = (level, code, msg) => findings.push({ level, code, msg });
+
+  if (!doc || typeof doc !== 'object') { add('FAIL', 'no-challenge', 'no JSON 402 challenge could be built'); return findings; }
+  const ver = doc.x402Version;
+  if (ver !== 1 && ver !== 2) add('FAIL', 'version', `x402Version is ${JSON.stringify(ver)}; expected 1 or 2`);
+  if (!Array.isArray(doc.accepts) || doc.accepts.length === 0) {
+    add('FAIL', 'accepts', 'accepts[] is missing or empty: the 402 names no way to pay');
+    return findings;
+  }
+
+  const seen = new Set();
+  doc.accepts.forEach((o, i) => {
+    const at = `accepts[${i}]`;
+    if (!o || typeof o !== 'object') { add('FAIL', 'offer-shape', `${at} is not an object`); return; }
+    for (const k of ['scheme', 'network', 'asset', 'amount', 'payTo', 'maxTimeoutSeconds']) {
+      if (o[k] === undefined || o[k] === null || o[k] === '') add('FAIL', 'offer-field', `${at}.${k} is missing`);
+    }
+    if (o.network && !V2_NETWORK_RE.test(String(o.network))) add('FAIL', 'network', `${at}.network ${JSON.stringify(o.network)} is not CAIP-2`);
+    if (o.payTo && String(o.network || '').startsWith('eip155:') && !HEX40_RE.test(String(o.payTo))) add('FAIL', 'payTo', `${at}.payTo ${JSON.stringify(o.payTo)} is not a 20-byte hex address`);
+    if (o.asset && String(o.network || '').startsWith('eip155:') && !HEX40_RE.test(String(o.asset))) add('FAIL', 'asset', `${at}.asset ${JSON.stringify(o.asset)} is not a 20-byte hex address`);
+    if (o.amount !== undefined && !/^\d+$/.test(String(o.amount))) add('FAIL', 'amount', `${at}.amount ${JSON.stringify(o.amount)} is not an integer string (floats cannot be signed losslessly)`);
+    if (String(o.network || '').startsWith('eip155:') && o.scheme === 'exact') {
+      const ex = o.extra || {};
+      if (!ex.name || !ex.version) add('FAIL', 'eip712-domain', `${at} is EIP-712 exact but extra.name/extra.version are missing: a client cannot build the signing domain`);
+    }
+    if (o.maxTimeoutSeconds !== undefined && !(Number(o.maxTimeoutSeconds) > 0)) add('FAIL', 'timeout', `${at}.maxTimeoutSeconds must be > 0`);
+    const key = `${o.scheme}|${o.network}|${o.asset}|${o.amount}|${o.payTo}`;
+    if (seen.has(key)) add('WARN', 'duplicate-offer', `${at} duplicates ${key}`);
+    seen.add(key);
+  });
+
+  if (ver === 2 && doc.resource !== undefined && (doc.resource === null || typeof doc.resource !== 'object' || Array.isArray(doc.resource))) {
+    add('FAIL', 'resource-shape', 'x402Version 2 resource must be an object with at least {url}');
+  }
+  if (ver === 2 && doc.resource && typeof doc.resource === 'object' && !doc.resource.url) {
+    add('WARN', 'resource-url', 'x402Version 2 resource has no url');
+  }
+
+  // body/header parity: if both doors carry a document, they must say the same thing.
+  if (headerInfo.fromHeader && bodyDoc) {
+    const a = JSON.stringify(headerInfo.fromHeader.accepts || null);
+    const b = JSON.stringify(bodyDoc.accepts || null);
+    if (a !== b && bodyDoc.accepts !== undefined) add('FAIL', 'door-disagreement', 'the body challenge and the PAYMENT-REQUIRED header disagree on accepts[]');
+  }
+  return findings;
+}
+
+function checkDiscovery(doc) {
+  const findings = [];
+  const add = (level, code, msg) => findings.push({ level, code, msg });
+  const bz = doc && doc.extensions && doc.extensions.bazaar;
+  if (!bz) return findings; // discovery is optional
+  if (bz.discoverable !== true) { add('INFO', 'not-discoverable', 'bazaar extension present but discoverable !== true'); return findings; }
+
+  const info = bz.info || {};
+  const input = info.input || null;
+  const output = info.output || null;
+  if (!input) add('WARN', 'no-input-example', 'discoverable listing has no info.input: an indexer cannot build a call from it');
+  else {
+    if (!input.method) add('WARN', 'no-method', 'info.input.method is missing');
+    const params = input.queryParams || input.body;
+    if (!params || (typeof params === 'object' && Object.keys(params).length === 0)) {
+      add('WARN', 'empty-input-example', 'info.input carries no example params: the advertised call is not runnable as written');
+    }
+    if (input.schema && Array.isArray(input.schema.required) && params && typeof params === 'object') {
+      const missing = input.schema.required.filter(k => !(k in params));
+      if (missing.length) add('FAIL', 'example-violates-schema', `info.input.example is missing required key(s) ${missing.join(', ')} from its own schema`);
+    }
+  }
+  if (output) {
+    if (output.example === undefined && !output.schema) add('WARN', 'no-output-example', 'info.output has neither example nor schema');
+    if (output.example !== undefined && !output.answerBasis) {
+      add('INFO', 'unpaired-examples', 'output.example is advertised without answerBasis: nothing states it is the response to input.example');
+    }
+  }
+  return findings;
+}
+
+function checkClientCap(doc, maxPrice) {
+  const findings = [];
+  const offers = (doc && doc.accepts) || [];
+  const prices = offers.map(o => offerAmountToUsd(o.amount, o.network, o.asset)).filter(v => v !== null);
+  if (!prices.length) return findings;
+  const cheapest = Math.min(...prices);
+  if (cheapest > maxPrice) {
+    findings.push({ level: 'FAIL', code: 'over-max-price', msg: `cheapest offer is $${cheapest} > --max-price $${maxPrice}` });
+  }
+  // The reference x402 client defaults to a $1 per-call spend cap. A listing
+  // above it that does not disclose the cap will be refused by that client.
+  if (cheapest > 1) {
+    // Disclosures in the wild name the cap in different ways: the SDK field is
+    // maxAmountPerPayment, some sellers say "spend cap", some "spendControls".
+    const blob = JSON.stringify(doc);
+    const discloses = /spend\s*cap|spendcontrols|maxamountperpayment|max\s*value|cap\s*of\s*\$?1|>\s*\$?1/i.test(blob);
+    if (!discloses) {
+      findings.push({ level: 'WARN', code: 'client-cap-undisclosed', msg: `cheapest offer $${cheapest} exceeds the reference client's $1 default cap and the 402 does not disclose it` });
+    }
+  }
+  return findings;
+}
+
+async function run(argv) {
+  const args = parseArgs(argv);
+  if (args.help) { console.log(require('fs').readFileSync(__dirname + '/README.md', 'utf8').split('\n').slice(0, 40).join('\n')); return 0; }
+  if (args.version) { console.log(VERSION); return 0; }
+  if (!args.url) { console.error('usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00] [--header "k: v"]... [--no-static]'); return 2; }
+  if (!/^https?:\/\//i.test(args.url)) { console.error('x402-check: url must be http(s)'); return 2; }
+
+  const headers = { 'user-agent': `x402-check/${VERSION}` };
+  for (const h of args.headers) {
+    const i = h.indexOf(':');
+    if (i > 0) headers[h.slice(0, i).trim().toLowerCase()] = h.slice(i + 1).trim();
+  }
+
+  const findings = [];
+  let doc = null, headerRaw = null, status = null, bodyText = '';
+  try {
+    const { res, text } = await fetchOne(args.url, headers, args.timeout * 1000);
+    status = res.status;
+    bodyText = text;
+    if (status === 200) findings.push({ level: 'FAIL', code: 'not-paid', msg: 'endpoint answered 200 without a payment header: it is not (or no longer) paywalled' });
+    else if (status !== 402) findings.push({ level: 'FAIL', code: 'status', msg: `unpaid request answered HTTP ${status}, not 402` });
+
+    if (status === 402) {
+      const headerInfo = decodePaymentRequired(res);
+      headerRaw = headerInfo.fromHeader;
+      if (headerInfo.headerError) findings.push({ level: 'FAIL', code: 'header-base64', msg: `PAYMENT-REQUIRED is not base64 JSON: ${headerInfo.headerError}` });
+      let fromBody = null;
+      try { fromBody = JSON.parse(bodyText); } catch { /* body may be empty or non-JSON */ }
+      if (fromBody && fromBody.accepts === undefined && fromBody.x402Version === undefined) fromBody = null;
+      const headerUsable = headerInfo.fromHeader && Array.isArray(headerInfo.fromHeader.accepts) && headerInfo.fromHeader.accepts.length;
+      doc = headerUsable ? headerInfo.fromHeader : (fromBody || headerInfo.fromHeader);
+      if (!doc && fromBody) doc = fromBody;
+      if (!headerInfo.raw) findings.push({ level: 'WARN', code: 'no-header', msg: 'no PAYMENT-REQUIRED header; only the body carries the challenge' });
+      findings.push(...checkChallenge(doc, headerInfo, fromBody));
+      findings.push(...checkDiscovery(doc));
+      findings.push(...checkClientCap(doc, args.maxPrice));
+      if (doc && doc.extensions && doc.extensions.bazaar && doc.extensions.bazaar.discoverable === true && !headerInfo.raw) {
+        findings.push({ level: 'WARN', code: 'indexer-blind', msg: 'discoverable listing with no PAYMENT-REQUIRED header: at least one indexer reads only the header' });
+      }
+    }
+  } catch (e) {
+    console.error(`x402-check: request failed: ${e.message}`);
+    return 2;
+  }
+
+  if (args.staticCheck && status === 402) {
+    try {
+      const h2 = { ...headers };
+      await new Promise(r => setTimeout(r, 1200));
+      const { res: r2 } = await fetchOne(args.url, h2, args.timeout * 1000);
+      const second = decodePaymentRequired(r2).fromHeader;
+      if (second && headerRaw) {
+        const same = JSON.stringify(second.accepts) === JSON.stringify(headerRaw.accepts);
+        const hasNonce = /nonce|expiresAt|expires_at/i.test(JSON.stringify(headerRaw));
+        if (same && !hasNonce) findings.push({ level: 'INFO', code: 'static-offer', msg: 'two requests 1.2s apart return an identical offer with no nonce/expiry: this 402 is a cached document, not a per-request quote' });
+      }
+    } catch { /* second read is best-effort */ }
+  }
+
+  const fails = findings.filter(f => f.level === 'FAIL');
+  const warns = findings.filter(f => f.level === 'WARN');
+  const infos = findings.filter(f => f.level === 'INFO');
+
+  if (args.json) {
+    console.log(JSON.stringify({ url: args.url, version: VERSION, status, verdict: fails.length ? 'FAIL' : 'PASS', findings }, null, 2));
+  } else {
+    console.log(`x402-check ${VERSION}  ${args.url}`);
+    console.log(`status ${status}  verdict ${fails.length ? 'FAIL' : 'PASS'}  (${fails.length} fail, ${warns.length} warn, ${infos.length} info)`);
+    if (!findings.length) console.log('  no structural problem found in the unpaid 402 challenge');
+    for (const f of [...fails, ...warns, ...infos]) console.log(`  ${f.level.padEnd(4)} ${f.code.padEnd(24)} ${f.msg}`);
+  }
+  return fails.length ? 1 : 0;
+}
+
+if (require.main === module) {
+  run(process.argv.slice(2)).then(code => process.exit(code)).catch(e => { console.error('x402-check:', e.message); process.exit(2); });
+}
+
+module.exports = { checkChallenge, checkDiscovery, checkClientCap, decodePaymentRequired, parseArgs };

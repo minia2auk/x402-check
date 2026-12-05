@@ -1,0 +1,67 @@
+# x402-check
+
+Inspect a live x402 endpoint **before you pay it**.
+
+A 402 can be structurally valid and still mislead the buyer. This tool sends one
+unpaid request (two when the static-offer check runs), reads the challenge the
+endpoint actually serves, and reports the defects that cost money or clients:
+
+- the body and the `PAYMENT-REQUIRED` header carry different `accepts[]`
+- an EIP-712 `exact` offer with no `extra.name` / `extra.version` (unbuildable domain)
+- a float or otherwise non-integer `amount` (cannot be signed losslessly)
+- a non-CAIP-2 `network`, or a `payTo` / `asset` that is not a 20-byte address
+- `x402Version: 2` with `resource` as a string instead of an object
+- a discoverable listing whose advertised `input.example` is empty, or violates
+  its own `input.schema.required`
+- `output.example` advertised with no `answerBasis` (nothing says it is the
+  response to `input.example`)
+- a price above the reference client's **$1 per-call default spend cap** that the
+  402 does not disclose — that client will refuse the payment
+- the same cached offer on two reads with no nonce/expiry (a document, not a quote)
+
+It does **not** test whether the endpoint enforces payment (accepts a forged
+txHash, replays a receipt, etc.). That needs a signed payment and is a different
+check — black-box payment-enforcement auditing is a paid service, not something
+this CLI can do safely.
+
+Nothing is signed and nothing is paid. Only run it against endpoints you are
+allowed to call.
+
+## Usage
+
+```bash
+npx x402-check https://minia2a.uk/x402/x402-format-bytes
+npx x402-check https://example.com/paid/api --json
+npx x402-check "$URL" --max-price 0.05 --header "authorization: Bearer $TOKEN"
+```
+
+```
+x402-check 0.1.0  https://minia2a.uk/x402/x402-format-bytes
+status 402  verdict PASS  (0 fail, 0 warn, 2 info)
+  INFO static-offer           two requests 1.2s apart return an identical offer ...
+  INFO unpaired-examples      output.example is advertised without answerBasis ...
+```
+
+Flags:
+
+| flag | meaning |
+| --- | --- |
+| `--json` | machine-readable report (`verdict`, `findings[]`) |
+| `--timeout <s>` | per-request timeout, default 20 |
+| `--max-price <usd>` | FAIL when the cheapest offer is above this, default 1.00 |
+| `--header "k: v"` | extra request header, repeatable |
+| `--no-static` | skip the second read |
+
+Exit codes: `0` no failures, `1` at least one FAIL, `2` usage or network error.
+
+## Scope
+
+- Reads `PAYMENT-REQUIRED` (base64 JSON) and, when present, the 402 body. A body
+  document is accepted when the header is absent, but a *discoverable* listing
+  without the header is flagged: at least one indexer reads only the header.
+- USD conversion assumes 6-decimal USDC on `eip155:*`. Anything else is reported
+  as unmeasured rather than converted.
+- Discovery checks read the `bazaar` extension shape; other extensions are
+  reported only when they break the base challenge.
+
+MIT.
