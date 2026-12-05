@@ -140,8 +140,11 @@ function checkDiscovery(doc) {
   else {
     if (!input.method) add('WARN', 'no-method', 'info.input.method is missing');
     const params = input.queryParams || input.body;
-    if (!params || (typeof params === 'object' && Object.keys(params).length === 0)) {
-      add('WARN', 'empty-input-example', 'info.input carries no example params: the advertised call is not runnable as written');
+    const required = Array.isArray(input.schema && input.schema.required) ? input.schema.required : [];
+    if ((!params || (typeof params === 'object' && Object.keys(params).length === 0)) && required.length === 0) {
+      // A service that takes no input legitimately has no example params. From
+      // outside we cannot tell that apart from an omitted example, so say so.
+      add('INFO', 'no-example-params', 'info.input carries no example params (fine if the service takes no input)');
     }
     if (input.schema && Array.isArray(input.schema.required) && params && typeof params === 'object') {
       const missing = input.schema.required.filter(k => !(k in params));
