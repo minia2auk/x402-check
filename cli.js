@@ -77,6 +77,30 @@ function offerAmountToUsd(amount, network, asset) {
   return Number(amount) / 1e6;
 }
 
+// Scalar values a listing documents as its input example. `queryParams` and
+// `body` are what sellers actually publish; `example` is the formal slot. Only
+// strings of length >= 2 count as pairing evidence: single characters and bare
+// numbers collide with unrelated fields and would hide a real mismatch.
+function exampleValues(input) {
+  const src = [input && input.example, input && input.queryParams, input && input.body].filter(v => v && typeof v === 'object');
+  const out = [];
+  const walk = (node) => {
+    if (node === null || node === undefined) return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (typeof node === 'object') return Object.values(node).forEach(walk);
+    if (typeof node === 'string' && node.length >= 2) out.push(node.toLowerCase());
+  };
+  src.forEach(walk);
+  return out;
+}
+
+function echoes(values, node) {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return typeof node === 'string' && values.includes(node.toLowerCase());
+  }
+  return Object.values(node).some(v => echoes(values, v));
+}
+
 function checkChallenge(doc, headerInfo, bodyDoc) {
   const findings = [];
   const add = (level, code, msg) => findings.push({ level, code, msg });
@@ -154,7 +178,15 @@ function checkDiscovery(doc) {
   if (output) {
     if (output.example === undefined && !output.schema) add('WARN', 'no-output-example', 'info.output has neither example nor schema');
     if (output.example !== undefined && !output.answerBasis) {
-      add('INFO', 'unpaired-examples', 'output.example is advertised without answerBasis: nothing states it is the response to input.example');
+      // 0.1.4: only fire when there IS an input example the output could be a
+      // response to. 0.1.3 fired on every output example without answerBasis,
+      // including services with no input example at all and services whose
+      // output example visibly echoes the input values (minia2a's own 402s echo
+      // `query`/`text`), which reported 36 of 40 sampled endpoints as unpaired.
+      const inputExample = exampleValues(input);
+      if (inputExample.length && !echoes(inputExample, output.example)) {
+        add('INFO', 'unpaired-examples', 'output.example echoes none of the input example\'s values and there is no answerBasis: nothing ties the two together');
+      }
     }
   }
   return findings;

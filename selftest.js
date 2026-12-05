@@ -45,6 +45,18 @@ const routes = {
     input: { type: 'http', method: 'GET', queryParams: {}, schema: { required: ['q'] } },
     output: { type: 'json', example: { ok: true } },
   } } } }); send(res, 402, d, { headerDoc: d }); },
+  '/paired-echo': (res) => { const d = goodDoc({ extensions: { bazaar: { discoverable: true, info: {
+    input: { type: 'http', method: 'GET', queryParams: { q: 'hello' }, schema: { required: ['q'] } },
+    output: { type: 'json', example: { ok: true, query: 'hello', count: 1 } },
+  } } } }); send(res, 402, d, { headerDoc: d }); },
+  '/unpaired': (res) => { const d = goodDoc({ extensions: { bazaar: { discoverable: true, info: {
+    input: { type: 'http', method: 'GET', queryParams: { q: 'hello' }, schema: { required: ['q'] } },
+    output: { type: 'json', example: { ok: true } },
+  } } } }); send(res, 402, d, { headerDoc: d }); },
+  '/noinput-example': (res) => { const d = goodDoc({ extensions: { bazaar: { discoverable: true, info: {
+    input: { type: 'http', method: 'GET', queryParams: {} },
+    output: { type: 'json', example: { ok: true } },
+  } } } }); send(res, 402, d, { headerDoc: d }); },
 };
 
 const CASES = [
@@ -60,6 +72,9 @@ const CASES = [
   ['/stringresource', 1, 'resource-shape', []],
   ['/noheader', 0, 'indexer-blind', []],
   ['/badschema', 1, 'example-violates-schema', []],
+  ['/paired-echo', 0, null, [], 'unpaired-examples'],
+  ['/unpaired', 0, 'unpaired-examples', []],
+  ['/noinput-example', 0, null, [], 'unpaired-examples'],
 ];
 
 const server = http.createServer((req, res) => {
@@ -83,13 +98,14 @@ function one(url, extra) {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   let pass = 0, fail = 0;
-  for (const [p, wantRc, wantCode, extra] of CASES) {
+  for (const [p, wantRc, wantCode, extra, wantAbsent] of CASES) {
     const { code, doc } = await one(base + p, extra || []);
     const codes = (doc && doc.findings || []).map(f => f.code);
     const rcOk = code === wantRc;
     const codeOk = wantCode === null ? true : codes.includes(wantCode);
-    if (rcOk && codeOk) { pass++; console.log(`  ok   ${p.padEnd(20)} rc=${code} ${codes.length ? codes.join(',') : ''}`); }
-    else { fail++; console.log(`  FAIL ${p.padEnd(20)} rc=${code} want ${wantRc}; codes=${codes.join(',')} want ${wantCode}`); }
+    const absentOk = !wantAbsent || !codes.includes(wantAbsent);
+    if (rcOk && codeOk && absentOk) { pass++; console.log(`  ok   ${p.padEnd(20)} rc=${code} ${codes.length ? codes.join(',') : ''}`); }
+    else { fail++; console.log(`  FAIL ${p.padEnd(20)} rc=${code} want ${wantRc}; codes=${codes.join(',')} want ${wantCode}${wantAbsent ? ' absent ' + wantAbsent : ''}`); }
   }
   server.close();
   console.log(`SELFTEST: ${fail ? 'FAIL' : 'PASS'} — ${pass}/${pass + fail}`);

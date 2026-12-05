@@ -13,8 +13,9 @@ endpoint actually serves, and reports the defects that cost money or clients:
 - `x402Version: 2` with `resource` as a string instead of an object
 - a discoverable listing whose advertised `input.example` is empty, or violates
   its own `input.schema.required`
-- `output.example` advertised with no `answerBasis` (nothing says it is the
-  response to `input.example`)
+- `output.example` that echoes none of the input example's values and carries no
+  `answerBasis` — nothing ties the response to the request. Services with no
+  input example are not flagged (there is no pair to check)
 - a price above the reference client's **$1 per-call default spend cap** that the
   402 does not disclose — that client will refuse the payment
 - the same cached offer on two reads with no nonce/expiry (a document, not a quote)
