@@ -1,6 +1,6 @@
 {
   "name": "@minia2a/x402-check",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Inspect a live x402 endpoint before you pay it: challenge shape, door parity, EIP-712 domain, discovery examples, and the $1 client-cap trap.",
   "bin": {
     "x402-check": "cli.js"
