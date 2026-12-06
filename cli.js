@@ -12,7 +12,7 @@
  * nothing is paid. Only run it against endpoints you are allowed to call.
  *
  * usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00]
- *                    [--header "k: v"]... [--no-static]
+ *                    [--header "k: v"]... [--no-static] [--require-binding]
  *
  * exit: 0 no failures (warnings may exist) · 1 at least one FAIL · 2 usage/network
  */
@@ -24,7 +24,7 @@ const V2_NETWORK_RE = /^[a-z0-9-]+:[A-Za-z0-9-]+$/;
 const HEX40_RE = /^0x[0-9a-fA-F]{40}$/;
 
 function parseArgs(argv) {
-  const out = { url: null, json: false, timeout: 20, maxPrice: 1, headers: [], staticCheck: true };
+  const out = { url: null, json: false, timeout: 20, maxPrice: 1, headers: [], staticCheck: true, requireBinding: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') out.json = true;
@@ -32,6 +32,7 @@ function parseArgs(argv) {
     else if (a === '--max-price') out.maxPrice = Number(argv[++i]);
     else if (a === '--header') out.headers.push(argv[++i]);
     else if (a === '--no-static') out.staticCheck = false;
+    else if (a === '--require-binding') out.requireBinding = true;
     else if (a === '-h' || a === '--help') out.help = true;
     else if (a === '-v' || a === '--version') out.version = true;
     else if (!a.startsWith('-')) out.url = a;
@@ -222,7 +223,7 @@ async function run(argv) {
   const args = parseArgs(argv);
   if (args.help) { console.log(require('fs').readFileSync(__dirname + '/README.md', 'utf8').split('\n').slice(0, 40).join('\n')); return 0; }
   if (args.version) { console.log(VERSION); return 0; }
-  if (!args.url) { console.error('usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00] [--header "k: v"]... [--no-static]'); return 2; }
+  if (!args.url) { console.error('usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00] [--header "k: v"]... [--no-static] [--require-binding]'); return 2; }
   if (!/^https?:\/\//i.test(args.url)) { console.error('x402-check: url must be http(s)'); return 2; }
 
   const headers = { 'user-agent': `x402-check/${VERSION}` };
@@ -263,6 +264,9 @@ async function run(argv) {
     return 2;
   }
 
+  if (status === 402 && !args.staticCheck && args.requireBinding) {
+    findings.push({ level: 'WARN', code: 'binding-unmeasured', msg: '--require-binding needs the second read; --no-static suppressed it' });
+  }
   if (args.staticCheck && status === 402) {
     try {
       const h2 = { ...headers };
@@ -272,7 +276,10 @@ async function run(argv) {
       if (second && headerRaw) {
         const same = JSON.stringify(second.accepts) === JSON.stringify(headerRaw.accepts);
         const hasNonce = /nonce|expiresAt|expires_at/i.test(JSON.stringify(headerRaw));
-        if (same && !hasNonce) findings.push({ level: 'INFO', code: 'static-offer', msg: 'two requests 1.2s apart return an identical offer with no nonce/expiry: this 402 is a cached document, not a per-request quote' });
+        if (same && !hasNonce) {
+          if (args.requireBinding) findings.push({ level: 'FAIL', code: 'offer-binding', msg: 'two requests 1.2s apart return an identical offer with no nonce/expiry: the offer you sign is a cached document, not a quote the seller is bound to (--require-binding)' });
+          else findings.push({ level: 'INFO', code: 'static-offer', msg: 'two requests 1.2s apart return an identical offer with no nonce/expiry: this 402 is a cached document, not a per-request quote' });
+        }
       }
     } catch { /* second read is best-effort */ }
   }
