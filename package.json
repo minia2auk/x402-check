@@ -28,5 +28,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/minia2auk/x402-check.git"
+  },
+  "scripts": {
+    "test": "node selftest.js"
   }
 }
