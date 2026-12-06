@@ -57,6 +57,8 @@ const routes = {
     input: { type: 'http', method: 'GET', queryParams: {} },
     output: { type: 'json', example: { ok: true } },
   } } } }); send(res, 402, d, { headerDoc: d }); },
+  // Two reads 1.2s apart answer the same accept list with no nonce/expiry.
+  '/static': (res) => { const d = goodDoc(); send(res, 402, d, { headerDoc: d }); },
 };
 
 const CASES = [
@@ -75,6 +77,10 @@ const CASES = [
   ['/paired-echo', 0, null, [], 'unpaired-examples'],
   ['/unpaired', 0, 'unpaired-examples', []],
   ['/noinput-example', 0, null, [], 'unpaired-examples'],
+  // --require-binding promotes the static offer from INFO to FAIL (0.1.5).
+  ['/static', 0, 'static-offer', [], 'offer-binding', { static: true }],
+  ['/static', 1, 'offer-binding', ['--require-binding'], 'static-offer', { static: true }],
+  ['/static', 0, 'binding-unmeasured', ['--require-binding'], 'offer-binding', {}],
 ];
 
 const server = http.createServer((req, res) => {
@@ -84,9 +90,12 @@ const server = http.createServer((req, res) => {
   fn(res);
 });
 
-function one(url, extra) {
+function one(url, extra, opts) {
+  const args = [path.join(__dirname, 'cli.js'), url, '--json'];
+  if (!(opts && opts.static)) args.push('--no-static');
+  args.push('--timeout', '5', ...(extra || []));
   return new Promise((resolve) => {
-    execFile(process.execPath, [path.join(__dirname, 'cli.js'), url, '--json', '--no-static', '--timeout', '5', ...extra], (err, stdout) => {
+    execFile(process.execPath, args, (err, stdout) => {
       let doc = null;
       try { doc = JSON.parse(stdout); } catch {}
       resolve({ code: err ? err.code : 0, doc });
@@ -98,8 +107,8 @@ function one(url, extra) {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   let pass = 0, fail = 0;
-  for (const [p, wantRc, wantCode, extra, wantAbsent] of CASES) {
-    const { code, doc } = await one(base + p, extra || []);
+  for (const [p, wantRc, wantCode, extra, wantAbsent, opts] of CASES) {
+    const { code, doc } = await one(base + p, extra || [], opts || {});
     const codes = (doc && doc.findings || []).map(f => f.code);
     const rcOk = code === wantRc;
     const codeOk = wantCode === null ? true : codes.includes(wantCode);
