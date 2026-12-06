@@ -1,3 +1,5 @@
+[![selftest](https://github.com/minia2auk/x402-check/actions/workflows/selftest.yml/badge.svg)](https://github.com/minia2auk/x402-check/actions/workflows/selftest.yml)
+
 # x402-check
 
 Inspect a live x402 endpoint **before you pay it**.
