@@ -20,7 +20,8 @@ endpoint actually serves, and reports the defects that cost money or clients:
   input example are not flagged (there is no pair to check)
 - a price above the reference client's **$1 per-call default spend cap** that the
   402 does not disclose — that client will refuse the payment
-- the same cached offer on two reads with no nonce/expiry (a document, not a quote)
+- the same cached offer on two reads with no nonce/expiry (a document, not a quote;
+  INFO by default, FAIL under `--require-binding`)
 
 It does **not** test whether the endpoint enforces payment (accepts a forged
 txHash, replays a receipt, etc.). That needs a signed payment and is a different
@@ -60,6 +61,7 @@ Flags:
 | `--max-price <usd>` | FAIL when the cheapest offer is above this, default 1.00 |
 | `--header "k: v"` | extra request header, repeatable |
 | `--no-static` | skip the second read |
+| `--require-binding` | promote a static offer (identical re-read, no `nonce`/`expiry`) from INFO to FAIL — for buyers who require the signed offer to be one the seller is bound to settle. Needs the second read; `--no-static` turns it into a `binding-unmeasured` WARN |
 
 Exit codes: `0` no failures, `1` at least one FAIL, `2` usage or network error.
 
