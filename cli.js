@@ -41,6 +41,23 @@ function parseArgs(argv) {
   return out;
 }
 
+// The PAYMENT-REQUIRED value is base64 of the whole challenge, so a
+// catalog-heavy 402 can outgrow the client's header buffer. aiohttp caps a
+// single header line at 8,190 bytes by default; past that, a Python buyer fails
+// before it can read the 402. (Node's 16,384 B limit is on the whole header
+// block, so this tool hits it itself first — see the fetch() catch below.)
+const AIOHTTP_LINE_MAX = 8190;
+
+function checkHeaderBudget(headerInfo) {
+  if (!headerInfo || !headerInfo.raw) return [];
+  const findings = [];
+  const line = Buffer.byteLength(headerInfo.raw, 'utf8');
+  if (line > AIOHTTP_LINE_MAX) {
+    findings.push({ level: 'WARN', code: 'header-aiohttp', msg: `PAYMENT-REQUIRED is ${line} B; aiohttp's default per-line limit is ${AIOHTTP_LINE_MAX} B, so Python aiohttp buyers fail with "Got more than 8190 bytes when reading" before they can read the 402` });
+  }
+  return findings;
+}
+
 function decodePaymentRequired(res) {
   const h = res.headers.get('payment-required') || res.headers.get('x-payment-required');
   let fromHeader = null, headerError = null;
@@ -253,6 +270,7 @@ async function run(argv) {
       if (!doc && fromBody) doc = fromBody;
       if (!headerInfo.raw) findings.push({ level: 'WARN', code: 'no-header', msg: 'no PAYMENT-REQUIRED header; only the body carries the challenge' });
       findings.push(...checkChallenge(doc, headerInfo, fromBody));
+      findings.push(...checkHeaderBudget(headerInfo));
       findings.push(...checkDiscovery(doc));
       findings.push(...checkClientCap(doc, args.maxPrice));
       if (doc && doc.extensions && doc.extensions.bazaar && doc.extensions.bazaar.discoverable === true && !headerInfo.raw) {
@@ -260,6 +278,23 @@ async function run(argv) {
       }
     }
   } catch (e) {
+    // A response whose header block exceeds Node's default 16,384 B cannot be
+    // read by this tool for the same reason it cannot be read by a buyer on
+    // @x402/fetch: undici refuses it before the 402 is visible. That is a
+    // finding about the endpoint, not a network error — report it as one.
+    const cause = e && e.cause;
+    const overflow = (cause && cause.code === 'UND_ERR_HEADERS_OVERFLOW')
+      || /header(s)?[- ]?(overflow|too large)|maxheader/i.test(`${e && e.message || ''} ${cause && cause.message || ''}`);
+    if (overflow) {
+      const f = { level: 'FAIL', code: 'header-node', msg: `this Node client could not read the 402: the response headers exceed Node/undici's default 16,384 B max (${cause && cause.code ? cause.code : e.message}), so buyers on @x402/fetch get "fetch failed" before seeing the challenge` };
+      if (args.json) console.log(JSON.stringify({ url: args.url, version: VERSION, status: null, verdict: 'FAIL', findings: [f] }, null, 2));
+      else {
+        console.log(`x402-check ${VERSION}  ${args.url}`);
+        console.log('status unread  verdict FAIL  (1 fail, 0 warn, 0 info)');
+        console.log(`  FAIL ${f.code.padEnd(24)} ${f.msg}`);
+      }
+      return 1;
+    }
     console.error(`x402-check: request failed: ${e.message}`);
     return 2;
   }
@@ -303,4 +338,4 @@ if (require.main === module) {
   run(process.argv.slice(2)).then(code => process.exit(code)).catch(e => { console.error('x402-check:', e.message); process.exit(2); });
 }
 
-module.exports = { checkChallenge, checkDiscovery, checkClientCap, decodePaymentRequired, parseArgs };
+module.exports = { checkChallenge, checkDiscovery, checkClientCap, checkHeaderBudget, decodePaymentRequired, parseArgs };
