@@ -59,6 +59,13 @@ const routes = {
   } } } }); send(res, 402, d, { headerDoc: d }); },
   // Two reads 1.2s apart answer the same accept list with no nonce/expiry.
   '/static': (res) => { const d = goodDoc(); send(res, 402, d, { headerDoc: d }); },
+  // A PAYMENT-REQUIRED line over aiohttp's 8,190 B default, under Node's 16,384 B.
+  '/bigheader': (res) => { const d = goodDoc({ note: 'x'.repeat(7000) }); send(res, 402, d, { headerDoc: d }); },
+  // A header block over Node/undici's 16,384 B default: the client cannot read it.
+  '/hugeheader': (res) => {
+    res.writeHead(402, { 'content-type': 'application/json', [HDR]: b64(goodDoc()), 'x-pad': 'y'.repeat(17000) });
+    res.end(JSON.stringify(goodDoc()));
+  },
 };
 
 const CASES = [
@@ -81,6 +88,9 @@ const CASES = [
   ['/static', 0, 'static-offer', [], 'offer-binding', { static: true }],
   ['/static', 1, 'offer-binding', ['--require-binding'], 'static-offer', { static: true }],
   ['/static', 0, 'binding-unmeasured', ['--require-binding'], 'offer-binding', {}],
+  // Header budget: aiohttp's 8,190 B per-line default, then Node's 16,384 B block.
+  ['/bigheader', 0, 'header-aiohttp', []],
+  ['/hugeheader', 1, 'header-node', []],
 ];
 
 const server = http.createServer((req, res) => {
