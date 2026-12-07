@@ -20,6 +20,14 @@ endpoint actually serves, and reports the defects that cost money or clients:
   input example are not flagged (there is no pair to check)
 - a price above the reference client's **$1 per-call default spend cap** that the
   402 does not disclose — that client will refuse the payment
+- a `PAYMENT-REQUIRED` value over **aiohttp's 8,190-byte default per-line limit**
+  — a Python aiohttp buyer gets `Got more than 8190 bytes when reading` and never
+  sees the 402 (WARN; the Node block limit below is a FAIL because it is fatal)
+- response headers over **Node/undici's 16,384-byte default block limit**. This
+  tool runs on that same client, so it cannot read such a response either — it
+  reports `header-node` instead of a network error. If you call an endpoint with
+  `x402-check` and get `UND_ERR_HEADERS_OVERFLOW`, that is the finding: a buyer
+  on `@x402/fetch` fails identically, before the challenge is visible
 - the same cached offer on two reads with no nonce/expiry (a document, not a quote;
   INFO by default, FAIL under `--require-binding`)
 
