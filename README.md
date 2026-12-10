@@ -30,6 +30,10 @@ endpoint actually serves, and reports the defects that cost money or clients:
   on `@x402/fetch` fails identically, before the challenge is visible
 - the same cached offer on two reads with no nonce/expiry (a document, not a quote;
   INFO by default, FAIL under `--require-binding`)
+- a declared quote expiry that is already past (WARN), or that leaves less than
+  `--min-quote-seconds` to sign (FAIL; no declared expiry is FAIL
+  `quote-lifetime-unmeasured` under that flag) — the clock is surfaced, the
+  minimum is the buyer's policy
 
 It does **not** test whether the endpoint enforces payment (accepts a forged
 txHash, replays a receipt, etc.). That needs a signed payment and is a different
@@ -54,7 +58,7 @@ After `npm i -g @minia2a/x402-check` (or a local install) the command is simply
 `E404`.
 
 ```
-x402-check 0.1.2  https://minia2a.uk/x402/x402-format-bytes
+x402-check 0.1.7  https://minia2a.uk/x402/x402-format-bytes
 status 402  verdict PASS  (0 fail, 0 warn, 2 info)
   INFO static-offer           two requests 1.2s apart return an identical offer ...
   INFO unpaired-examples      output.example is advertised without answerBasis ...
@@ -70,6 +74,7 @@ Flags:
 | `--header "k: v"` | extra request header, repeatable |
 | `--no-static` | skip the second read |
 | `--require-binding` | promote a static offer (identical re-read, no `nonce`/`expiry`) from INFO to FAIL — for buyers who require the signed offer to be one the seller is bound to settle. Needs the second read; `--no-static` turns it into a `binding-unmeasured` WARN |
+| `--min-quote-seconds <n>` | FAIL when a declared quote expiry (`expiresAt` / `validUntil` / `deadline` anywhere in `accepts[]` or `extra`) is already past or leaves fewer than `n` seconds, and FAIL as `quote-lifetime-unmeasured` when the challenge declares no expiry at all. Off by default: a missing expiry is not a defect, but a buyer can make it a gate |
 
 Exit codes: `0` no failures, `1` at least one FAIL, `2` usage or network error.
 
