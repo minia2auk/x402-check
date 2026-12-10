@@ -13,6 +13,7 @@
  *
  * usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00]
  *                    [--header "k: v"]... [--no-static] [--require-binding]
+ *                    [--min-quote-seconds N]
  *
  * exit: 0 no failures (warnings may exist) · 1 at least one FAIL · 2 usage/network
  */
@@ -24,7 +25,7 @@ const V2_NETWORK_RE = /^[a-z0-9-]+:[A-Za-z0-9-]+$/;
 const HEX40_RE = /^0x[0-9a-fA-F]{40}$/;
 
 function parseArgs(argv) {
-  const out = { url: null, json: false, timeout: 20, maxPrice: 1, headers: [], staticCheck: true, requireBinding: false };
+  const out = { url: null, json: false, timeout: 20, maxPrice: 1, headers: [], staticCheck: true, requireBinding: false, minQuoteSeconds: 0 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') out.json = true;
@@ -33,6 +34,11 @@ function parseArgs(argv) {
     else if (a === '--header') out.headers.push(argv[++i]);
     else if (a === '--no-static') out.staticCheck = false;
     else if (a === '--require-binding') out.requireBinding = true;
+    else if (a === '--min-quote-seconds') {
+      const n = Number(argv[++i]);
+      if (!Number.isFinite(n) || n < 0) throw new Error('--min-quote-seconds needs a non-negative number');
+      out.minQuoteSeconds = n;
+    }
     else if (a === '-h' || a === '--help') out.help = true;
     else if (a === '-v' || a === '--version') out.version = true;
     else if (!a.startsWith('-')) out.url = a;
@@ -210,6 +216,75 @@ function checkDiscovery(doc) {
   return findings;
 }
 
+// A quote's clock is not in the x402 core schema: some sellers put an expiry in
+// accepts[].expiresAt / extra.validUntil / a nonce object, others publish none.
+// Presence is measurable from outside; whether the window is long enough for a
+// buyer's signing flow is a policy the buyer has to set. So: surface the
+// remaining seconds as INFO, and let --min-quote-seconds turn "none declared" or
+// "shorter than N" into a FAIL. No declared expiry is not a defect by itself.
+const EXPIRY_KEY_RE = /^(expires?|expires?at|expires_at|expiry|validuntil|valid_until|validbefore|valid_before|deadline)$/i;
+
+function toEpoch(v) {
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) return null;
+    if (v > 1e11) return Math.floor(v / 1000);          // milliseconds
+    if (v > 1e9) return Math.floor(v);                   // seconds since 2001
+    return null;
+  }
+  if (typeof v === 'string') {
+    if (/^\d{10,13}$/.test(v.trim())) return toEpoch(Number(v.trim()));
+    const t = Date.parse(v);
+    if (Number.isFinite(t)) return Math.floor(t / 1000);
+  }
+  return null;
+}
+
+function findExpiries(node, path, out, depth) {
+  if (!node || typeof node !== 'object' || depth > 6 || out.length >= 8) return out;
+  if (Array.isArray(node)) {
+    node.forEach((v, i) => findExpiries(v, `${path}[${i}]`, out, depth + 1));
+    return out;
+  }
+  for (const [k, v] of Object.entries(node)) {
+    const p = path ? `${path}.${k}` : k;
+    if (EXPIRY_KEY_RE.test(k)) {
+      const epoch = toEpoch(v);
+      if (epoch !== null) out.push({ path: p, epoch, raw: v });
+    }
+    if (v && typeof v === 'object') findExpiries(v, p, out, depth + 1);
+  }
+  return out;
+}
+
+function checkQuoteLifetime(doc, minQuoteSeconds) {
+  const findings = [];
+  const expiries = findExpiries(doc, '', [], 0);
+  if (!expiries.length) {
+    if (minQuoteSeconds > 0) {
+      findings.push({ level: 'FAIL', code: 'quote-lifetime-unmeasured', msg: `--min-quote-seconds ${minQuoteSeconds} cannot be checked: the challenge declares no expiry timestamp (expiresAt/validUntil/deadline) in accepts[] or extra` });
+    }
+    return findings;
+  }
+  // The binding constraint is the nearest expiry.
+  expiries.sort((a, b) => a.epoch - b.epoch);
+  const first = expiries[0];
+  const remaining = first.epoch - Math.floor(Date.now() / 1000);
+  const when = remaining <= 0
+    ? `expired ${-remaining}s ago`
+    : `${remaining}s left`;
+  const field = `${first.path} (${JSON.stringify(first.raw)})`;
+  if (remaining <= 0) {
+    findings.push({ level: minQuoteSeconds > 0 ? 'FAIL' : 'WARN', code: 'quote-expired', msg: `declared expiry already passed: ${field} — ${when}` });
+    return findings;
+  }
+  if (minQuoteSeconds > 0 && remaining < minQuoteSeconds) {
+    findings.push({ level: 'FAIL', code: 'quote-too-short', msg: `${field} — ${when}, below --min-quote-seconds ${minQuoteSeconds}: a signing flow slower than the window fails after it pays` });
+  } else {
+    findings.push({ level: 'INFO', code: 'quote-lifetime', msg: `declared expiry ${field} — ${when}` });
+  }
+  return findings;
+}
+
 function checkClientCap(doc, maxPrice) {
   const findings = [];
   const offers = (doc && doc.accepts) || [];
@@ -240,7 +315,7 @@ async function run(argv) {
   const args = parseArgs(argv);
   if (args.help) { console.log(require('fs').readFileSync(__dirname + '/README.md', 'utf8').split('\n').slice(0, 40).join('\n')); return 0; }
   if (args.version) { console.log(VERSION); return 0; }
-  if (!args.url) { console.error('usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00] [--header "k: v"]... [--no-static] [--require-binding]'); return 2; }
+  if (!args.url) { console.error('usage: x402-check <url> [--json] [--timeout 20] [--max-price 1.00] [--header "k: v"]... [--no-static] [--require-binding] [--min-quote-seconds N]'); return 2; }
   if (!/^https?:\/\//i.test(args.url)) { console.error('x402-check: url must be http(s)'); return 2; }
 
   const headers = { 'user-agent': `x402-check/${VERSION}` };
@@ -273,6 +348,7 @@ async function run(argv) {
       findings.push(...checkHeaderBudget(headerInfo));
       findings.push(...checkDiscovery(doc));
       findings.push(...checkClientCap(doc, args.maxPrice));
+      findings.push(...checkQuoteLifetime(doc, args.minQuoteSeconds));
       if (doc && doc.extensions && doc.extensions.bazaar && doc.extensions.bazaar.discoverable === true && !headerInfo.raw) {
         findings.push({ level: 'WARN', code: 'indexer-blind', msg: 'discoverable listing with no PAYMENT-REQUIRED header: at least one indexer reads only the header' });
       }
