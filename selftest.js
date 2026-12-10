@@ -59,6 +59,11 @@ const routes = {
   } } } }); send(res, 402, d, { headerDoc: d }); },
   // Two reads 1.2s apart answer the same accept list with no nonce/expiry.
   '/static': (res) => { const d = goodDoc(); send(res, 402, d, { headerDoc: d }); },
+  // A declared quote expiry: an hour ahead is a normal quote, 30s is the
+  // negotiating edge, and a past timestamp is a document that outlived its clock.
+  '/quote-valid': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, expiresAt: new Date(Date.now() + 3600e3).toISOString() }] }); send(res, 402, d, { headerDoc: d }); },
+  '/quote-short': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, expiresAt: Math.floor(Date.now() / 1000) + 30 }] }); send(res, 402, d, { headerDoc: d }); },
+  '/quote-expired': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, validUntil: Math.floor(Date.now() / 1000) - 120 }] }); send(res, 402, d, { headerDoc: d }); },
   // A PAYMENT-REQUIRED line over aiohttp's 8,190 B default, under Node's 16,384 B.
   '/bigheader': (res) => { const d = goodDoc({ note: 'x'.repeat(7000) }); send(res, 402, d, { headerDoc: d }); },
   // A header block over Node/undici's 16,384 B default: the client cannot read it.
@@ -88,6 +93,13 @@ const CASES = [
   ['/static', 0, 'static-offer', [], 'offer-binding', { static: true }],
   ['/static', 1, 'offer-binding', ['--require-binding'], 'static-offer', { static: true }],
   ['/static', 0, 'binding-unmeasured', ['--require-binding'], 'offer-binding', {}],
+  // Quote-lifetime: surfaced by default, gated by --min-quote-seconds (0.1.7).
+  ['/quote-valid', 0, 'quote-lifetime', []],
+  ['/quote-short', 0, 'quote-lifetime', []],
+  ['/quote-short', 1, 'quote-too-short', ['--min-quote-seconds', '120']],
+  ['/quote-valid', 0, null, ['--min-quote-seconds', '120']],
+  ['/good', 1, 'quote-lifetime-unmeasured', ['--min-quote-seconds', '120']],
+  ['/quote-expired', 0, 'quote-expired', []],
   // Header budget: aiohttp's 8,190 B per-line default, then Node's 16,384 B block.
   ['/bigheader', 0, 'header-aiohttp', []],
   ['/hugeheader', 1, 'header-node', []],
