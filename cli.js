@@ -258,7 +258,15 @@ function findExpiries(node, path, out, depth) {
 
 function checkQuoteLifetime(doc, minQuoteSeconds) {
   const findings = [];
-  const expiries = findExpiries(doc, '', [], 0);
+  // Scope is the offer, not the whole document: an advertised output example can
+  // legitimately carry an "expires" field (a certificate's or a domain's expiry)
+  // and that is a payload value, not the offer's clock. Scanning the whole doc
+  // made those services read as if they published a quote (found 2026-12-11 on
+  // x402-cert-expiry, whose example says "Dec 25 22:56:35 2026 GMT").
+  const expiries = [];
+  const accepts = Array.isArray(doc.accepts) ? doc.accepts : [];
+  for (let i = 0; i < accepts.length; i++) findExpiries(accepts[i], `accepts[${i}]`, expiries, 0);
+  if (doc.extra && typeof doc.extra === 'object') findExpiries(doc.extra, 'extra', expiries, 0);
   if (!expiries.length) {
     if (minQuoteSeconds > 0) {
       findings.push({ level: 'FAIL', code: 'quote-lifetime-unmeasured', msg: `--min-quote-seconds ${minQuoteSeconds} cannot be checked: the challenge declares no expiry timestamp (expiresAt/validUntil/deadline) in accepts[] or extra` });
