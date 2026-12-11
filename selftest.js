@@ -64,6 +64,12 @@ const routes = {
   '/quote-valid': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, expiresAt: new Date(Date.now() + 3600e3).toISOString() }] }); send(res, 402, d, { headerDoc: d }); },
   '/quote-short': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, expiresAt: Math.floor(Date.now() / 1000) + 30 }] }); send(res, 402, d, { headerDoc: d }); },
   '/quote-expired': (res) => { const d = goodDoc({ accepts: [{ ...goodOffer, validUntil: Math.floor(Date.now() / 1000) - 120 }] }); send(res, 402, d, { headerDoc: d }); },
+  // An output example may carry a date key (cert/domain expiry). It is a payload
+  // value, not the offer's clock: only accepts[]/extra are in quote scope.
+  '/output-example-expiry': (res) => { const d = goodDoc({ extensions: { bazaar: { discoverable: true, info: {
+    input: { type: 'http', method: 'GET', queryParams: { q: 'x' }, schema: { required: ['q'] } },
+    output: { type: 'json', example: { ok: true, expires: new Date(Date.now() + 3600e3).toISOString() }, answerBasis: 'measured on input.example' },
+  } } } }); send(res, 402, d, { headerDoc: d }); },
   // A PAYMENT-REQUIRED line over aiohttp's 8,190 B default, under Node's 16,384 B.
   '/bigheader': (res) => { const d = goodDoc({ note: 'x'.repeat(7000) }); send(res, 402, d, { headerDoc: d }); },
   // A header block over Node/undici's 16,384 B default: the client cannot read it.
@@ -100,6 +106,9 @@ const CASES = [
   ['/quote-valid', 0, null, ['--min-quote-seconds', '120']],
   ['/good', 1, 'quote-lifetime-unmeasured', ['--min-quote-seconds', '120']],
   ['/quote-expired', 0, 'quote-expired', []],
+  // Scope regression (0.1.8): a date in an output example must not read as a quote clock.
+  ['/output-example-expiry', 0, null, [], 'quote-lifetime'],
+  ['/output-example-expiry', 1, 'quote-lifetime-unmeasured', ['--min-quote-seconds', '120']],
   // Header budget: aiohttp's 8,190 B per-line default, then Node's 16,384 B block.
   ['/bigheader', 0, 'header-aiohttp', []],
   ['/hugeheader', 1, 'header-node', []],
