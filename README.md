@@ -30,10 +30,12 @@ endpoint actually serves, and reports the defects that cost money or clients:
   on `@x402/fetch` fails identically, before the challenge is visible
 - the same cached offer on two reads with no nonce/expiry (a document, not a quote;
   INFO by default, FAIL under `--require-binding`)
-- a declared quote expiry that is already past (WARN), or that leaves less than
-  `--min-quote-seconds` to sign (FAIL; no declared expiry is FAIL
-  `quote-lifetime-unmeasured` under that flag) — the clock is surfaced, the
-  minimum is the buyer's policy
+- a declared quote expiry that is already past (WARN by default, FAIL under
+  `--min-quote-seconds`), or that leaves less than `--min-quote-seconds` to sign
+  (FAIL; no declared expiry is FAIL `quote-lifetime-unmeasured` under that flag)
+  — the clock is surfaced, the minimum is the buyer's policy. Only `accepts[]`
+  and its `extra` are in scope: a date inside an advertised output example
+  (a certificate's or domain's expiry) is a payload value, not the offer's clock
 
 It does **not** test whether the endpoint enforces payment (accepts a forged
 txHash, replays a receipt, etc.). That needs a signed payment and is a different
